@@ -746,77 +746,6 @@ const firebaseConfig = {
 firebase.initializeApp(firebaseConfig);
 const _fbDb = firebase.database();
 
-/* ── REAL-TIME CROSS-DEVICE SYNC ─────────────────────────────────
-   On every device that opens the page, we listen to Firebase once
-   for the initial load (so the page shows the admin's latest data),
-   then keep the listener alive for live updates from other devices.
-─────────────────────────────────────────────────────────────────── */
-let _fbInitDone = false;
-
-// Fallback: if Firebase doesn't answer within 3 s (offline / slow)
-// init from whatever is already in localStorage.
-const _fbFallbackTimer = setTimeout(function(){
-  if(!_fbInitDone){
-    _fbInitDone = true;
-    applyStoredOverrides();
-    buildCatsGrid();
-    refreshCartUI();
-  }
-}, 3000);
-
-_fbDb.ref('admin_data').on('value', function(snapshot){
-  try{
-    const data = snapshot.val();
-    if(data){
-      if(data.overrides)     localStorage.setItem('youmed_overrides',     JSON.stringify(data.overrides));
-      if(data.new_prods)     localStorage.setItem('youmed_new_prods',     JSON.stringify(data.new_prods));
-      if(data.deleted)       localStorage.setItem('youmed_deleted',       JSON.stringify(data.deleted));
-      if(data.new_cats)      localStorage.setItem('youmed_new_cats',      JSON.stringify(data.new_cats));
-      if(data.cat_overrides) localStorage.setItem('youmed_cat_overrides', JSON.stringify(data.cat_overrides));
-    }
-  }catch(e){}
-
-  if(!_fbInitDone){
-    // ── First fire: page init ────────────────────────────────────
-    clearTimeout(_fbFallbackTimer);
-    _fbInitDone = true;
-    applyStoredOverrides();
-    buildCatsGrid();
-    refreshCartUI();
-  } else {
-    // ── Subsequent fires: another device saved changes ───────────
-    // Reset ALL_PRODS and CATS to their original base state, then
-    // re-apply the latest overrides from localStorage (updated above)
-    // so prices, names, images, new products and deleted products
-    // all reflect exactly what Firebase has.
-    if(typeof _BASE_PRODS !== 'undefined'){
-      ALL_PRODS.length = 0;
-      _BASE_PRODS.forEach(function(p){ ALL_PRODS.push(Object.assign({}, p)); });
-      CATS.length = 0;
-      _BASE_CATS.forEach(function(c){ CATS.push(Object.assign({}, c)); });
-      if(typeof applyStoredOverrides === 'function') applyStoredOverrides();
-    }
-    if(typeof buildCatsGrid === 'function') buildCatsGrid();
-    if(typeof refreshCartUI === 'function') refreshCartUI();
-    // Re-render admin panel if it is currently open
-    try{
-      const panel = document.getElementById('adminPanel');
-      if(panel && panel.classList.contains('show') && typeof renderAdminPanel === 'function'){
-        renderAdminPanel();
-      }
-    }catch(e){}
-  }
-}, function(err){
-  // Firebase read error → fall back to localStorage init
-  if(!_fbInitDone){
-    clearTimeout(_fbFallbackTimer);
-    _fbInitDone = true;
-    applyStoredOverrides();
-    buildCatsGrid();
-    refreshCartUI();
-  }
-});
-
 function saveOrderToFirebase(orderData) {
   try {
     return _fbDb.ref('orders').push({
@@ -1438,12 +1367,6 @@ CATS.forEach(cat => {
     });
   }
 });
-
-/* ── Base snapshots (captured BEFORE any overrides are applied)  ──
-   Used to reset ALL_PRODS / CATS cleanly on every Firebase update
-   so cross-device changes are always reflected correctly.         */
-const _BASE_PRODS = ALL_PRODS.map(function(p){ return Object.assign({}, p); });
-const _BASE_CATS  = CATS.map(function(c){ return Object.assign({}, c); });
 
 /* ══════════════════════════════════════
    STATE
@@ -2196,11 +2119,7 @@ document.getElementById('searchInput').addEventListener('input', function() {
 /* ══════════════════════════════════════
    ADMIN — APPLY STORED OVERRIDES ON LOAD
 ══════════════════════════════════════ */
-/* applyStoredOverrides is now a named function called by the
-   Firebase listener (or the 3-second fallback) rather than an IIFE,
-   so it always runs AFTER Firebase has written fresh data to
-   localStorage — ensuring cross-device admin changes are visible. */
-function applyStoredOverrides(){
+(function applyStoredOverrides(){
   try {
     const deleted = JSON.parse(localStorage.getItem('youmed_deleted')||'[]');
     deleted.forEach(function(id){
@@ -2220,7 +2139,102 @@ function applyStoredOverrides(){
       cat.count = ALL_PRODS.filter(p=>p.cat===cat.id).length;
     });
   } catch(e){}
+})();
+
+/* ══════════════════════════════════════
+   FIREBASE REAL-TIME SYNC
+   Writes to Firebase on every admin save (already wired).
+   On page load: checks Firebase for data from other devices and syncs.
+══════════════════════════════════════ */
+function _fbWriteToStorage(data) {
+  try {
+    if (data.overrides   !== undefined && data.overrides   !== null)
+      localStorage.setItem('youmed_overrides',     JSON.stringify(data.overrides));
+    if (data.new_prods   !== undefined && data.new_prods   !== null)
+      localStorage.setItem('youmed_new_prods',     JSON.stringify(data.new_prods));
+    if (data.deleted     !== undefined && data.deleted     !== null)
+      localStorage.setItem('youmed_deleted',       JSON.stringify(data.deleted));
+    if (data.cat_overrides !== undefined && data.cat_overrides !== null)
+      localStorage.setItem('youmed_cat_overrides', JSON.stringify(data.cat_overrides));
+    if (data.new_cats    !== undefined && data.new_cats    !== null)
+      localStorage.setItem('youmed_new_cats',      JSON.stringify(data.new_cats));
+    if (data.updated_at)
+      localStorage.setItem('youmed_fb_ts',         String(data.updated_at));
+  } catch(e){}
 }
+
+function _fbReapplyToDOM() {
+  // Re-apply overrides/new prods/deleted to live arrays then re-render
+  // Reset ALL_PRODS to base (without previous overrides) isn't trivial,
+  // so the safest approach is a silent page reload (no flash, uses localStorage)
+  window.location.reload();
+}
+
+function _showSyncBanner() {
+  if (document.getElementById('_fbSyncBanner')) return;
+  const b = document.createElement('div');
+  b.id = '_fbSyncBanner';
+  b.style.cssText = [
+    'position:fixed','bottom:80px','right:16px',
+    'background:#0057b8','color:#fff',
+    'padding:12px 20px','border-radius:12px',
+    'font-family:Tajawal,sans-serif','font-size:14px','font-weight:700',
+    'z-index:9999','box-shadow:0 4px 20px rgba(0,60,160,.3)',
+    'cursor:pointer','display:flex','align-items:center','gap:10px'
+  ].join(';');
+  b.innerHTML = '🔄 تم تحديث البيانات من جهاز آخر — اضغط للتحديث';
+  b.onclick = () => window.location.reload();
+  document.body.appendChild(b);
+}
+
+(function setupFirebaseSync() {
+  if (typeof _fbDb === 'undefined' || !_fbDb) return;
+
+  // Timestamp we had in localStorage at page-load time
+  const pageLoadTs = localStorage.getItem('youmed_fb_ts') || null;
+
+  // Track the last Firebase timestamp we've seen (so we don't react to our own saves twice)
+  let lastSeenTs = pageLoadTs;
+
+  // First callback flag — first .on('value') fires immediately with current DB state
+  let firstCall = true;
+
+  _fbDb.ref('admin_data').on('value', function(snapshot) {
+    const data   = snapshot.val();
+    const fbTs   = (data && data.updated_at) ? String(data.updated_at) : null;
+    const isFirst = firstCall;
+    firstCall = false;
+
+    if (isFirst) {
+      // ── INITIAL LOAD: compare Firebase ts with what was in localStorage at startup ──
+      if (!data || !fbTs) return; // Firebase empty → localStorage is source of truth, no action
+
+      if (fbTs !== pageLoadTs) {
+        // Firebase has data newer than (or different from) our localStorage.
+        // Write it to localStorage and do a single silent reload so applyStoredOverrides picks it up.
+        _fbWriteToStorage(data);
+        lastSeenTs = fbTs;
+        window.location.reload();
+      }
+      // Timestamps match → localStorage already has the correct data, nothing to do.
+      return;
+    }
+
+    // ── REAL-TIME UPDATE: a subsequent Firebase push (admin saved something) ──
+    if (!data || !fbTs || fbTs === lastSeenTs) return;
+    lastSeenTs = fbTs;           // update so we don't process the same event again
+    _fbWriteToStorage(data);     // keep localStorage in sync
+
+    // If the admin panel is currently OPEN, this push came from OUR OWN save on this device.
+    // No need to show a banner — the admin already sees the toast.
+    const adminPanelOpen = !!(document.getElementById('adminPanel') &&
+                               document.getElementById('adminPanel').classList.contains('show'));
+    if (!adminPanelOpen) {
+      _showSyncBanner();         // update came from another device → notify the user
+    }
+
+  }, function() { /* Firebase error — ignore, localStorage is the fallback */ });
+})();
 
 /* ══════════════════════════════════════
    ADMIN — TAP COUNTER (hidden dot)
@@ -2782,10 +2796,8 @@ async function exportHTML(){
 /* ══════════════════════════════════════
    INIT
 ══════════════════════════════════════ */
-/* buildCatsGrid() and refreshCartUI() are now called by the Firebase
-   real-time listener above (or its 3-second offline fallback).
-   This guarantees every device always renders the admin's latest
-   saved data rather than a stale localStorage snapshot. */
+buildCatsGrid();
+refreshCartUI();
 </script>
 
 
