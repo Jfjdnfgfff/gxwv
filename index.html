@@ -785,8 +785,19 @@ _fbDb.ref('admin_data').on('value', function(snapshot){
     refreshCartUI();
   } else {
     // ── Subsequent fires: another device saved changes ───────────
-    // Re-render the categories grid (always safe)
+    // Reset ALL_PRODS and CATS to their original base state, then
+    // re-apply the latest overrides from localStorage (updated above)
+    // so prices, names, images, new products and deleted products
+    // all reflect exactly what Firebase has.
+    if(typeof _BASE_PRODS !== 'undefined'){
+      ALL_PRODS.length = 0;
+      _BASE_PRODS.forEach(function(p){ ALL_PRODS.push(Object.assign({}, p)); });
+      CATS.length = 0;
+      _BASE_CATS.forEach(function(c){ CATS.push(Object.assign({}, c)); });
+      if(typeof applyStoredOverrides === 'function') applyStoredOverrides();
+    }
     if(typeof buildCatsGrid === 'function') buildCatsGrid();
+    if(typeof refreshCartUI === 'function') refreshCartUI();
     // Re-render admin panel if it is currently open
     try{
       const panel = document.getElementById('adminPanel');
@@ -1427,6 +1438,12 @@ CATS.forEach(cat => {
     });
   }
 });
+
+/* ── Base snapshots (captured BEFORE any overrides are applied)  ──
+   Used to reset ALL_PRODS / CATS cleanly on every Firebase update
+   so cross-device changes are always reflected correctly.         */
+const _BASE_PRODS = ALL_PRODS.map(function(p){ return Object.assign({}, p); });
+const _BASE_CATS  = CATS.map(function(c){ return Object.assign({}, c); });
 
 /* ══════════════════════════════════════
    STATE
